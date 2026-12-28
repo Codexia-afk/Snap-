@@ -58,16 +58,25 @@
       return { hands, cut };
     }
 
-    function detectPinch(landmarksList, w, h) {
-      const minScale = Math.max(12, w * 0.03);
-      for (const l of landmarksList) {
-        const dist = (a, b) => Math.hypot((l[a].x - l[b].x) * w, (l[a].y - l[b].y) * h);
-        const palmScale = Math.max(dist(0, 9), dist(5, 17), dist(0, 5));
-        if (palmScale < minScale) continue;
-        const pinchDist = Math.min(dist(4, 12), dist(4, 11));
-        if (pinchDist < 0.48 * palmScale) return true;
+    function detectPinch(worldLandmarksList) {
+      let best = null;
+      for (const l of worldLandmarksList) {
+        const dist = (a, b) =>
+          Math.hypot(l[a].x - l[b].x, l[a].y - l[b].y, l[a].z - l[b].z);
+        const palm = dist(0, 9);
+        if (!palm) continue;
+        const pinchRatio = dist(4, 12) / palm;
+        const extRatio = dist(0, 12) / palm;
+        const pinched = pinchRatio < 0.25 && extRatio > 1.0;
+        if (
+          !best ||
+          (pinched && !best.pinched) ||
+          (pinched === best.pinched && pinchRatio < best.pinchRatio)
+        ) {
+          best = { pinched, pinchRatio, extRatio };
+        }
       }
-      return false;
+      return best || { pinched: false, pinchRatio: null, extRatio: null };
     }
 
     function quantizeMask(floatArr, outBuf) {
@@ -115,6 +124,7 @@
   let lastHandTs = 0;
   let lastSegTs = 0;
   let pinchTime = -Infinity;
+  let pinchStreak = 0;
   let lastSnapTime = -Infinity;
   let pinchHintTimer = 0;
 
@@ -423,7 +433,14 @@
         );
       });
       if (res.error) return;
-      if (wantHands && res.pinched) onPinchDetected(performance.now());
+      if (wantHands) {
+        if (res.pinched) {
+          pinchStreak++;
+          if (pinchStreak >= 3) onPinchDetected(performance.now());
+        } else {
+          pinchStreak = 0;
+        }
+      }
       if (wantSeg && res.alpha && res.mw && res.mh) {
         applyMaskAlpha(pl, res.alpha, res.mw, res.mh);
       }
@@ -434,9 +451,22 @@
     }
   }
 
+  function updatePinchDebugBadge(check) {
+    if (isCapturing) return;
+    const prefix = gone ? 'GONE, mic muted | ' : '';
+    const isPinch = pinchStreak >= 3;
+    if (check.pinchRatio === null) {
+      badge(`${prefix}no hand — no pinch`);
+      return;
+    }
+    badge(
+      `${prefix}4-12/0-9:${check.pinchRatio.toFixed(2)} 0-12/0-9:${check.extRatio.toFixed(2)} ${isPinch ? 'PINCH' : 'no pinch'}`
+    );
+  }
+
   function onPinchDetected(now) {
     pinchTime = now;
-    if (!gone && plate && !isCapturing) {
+    if (!gone && plate && !isCapturing && loadedEngine?.mode !== 'main') {
       clearTimeout(pinchHintTimer);
       badge('pinch detected — snap!');
       pinchHintTimer = setTimeout(() => {
@@ -563,9 +593,16 @@
         if (engine.mode === 'main') {
           lastHandTs = Math.max(lastHandTs + 1, Math.floor(now));
           const res = engine.hands.detectForVideo(primary.video, lastHandTs);
-          if (res?.landmarks?.length && detectPinchFromLandmarks(res.landmarks, primary.W, primary.H)) {
-            onPinchDetected(now);
+          const check = res?.worldLandmarks?.length
+            ? detectPinchFromLandmarks(res.worldLandmarks)
+            : { pinched: false, pinchRatio: null, extRatio: null };
+          if (check.pinched) {
+            pinchStreak++;
+            if (pinchStreak >= 3) onPinchDetected(now);
+          } else {
+            pinchStreak = 0;
           }
+          updatePinchDebugBadge(check);
         } else {
           requestRemoteInfer(primary, {
             wantHands: true,
@@ -573,6 +610,8 @@
             ts: now
           });
         }
+      } else {
+        pinchStreak = 0;
       }
     }
 
@@ -657,7 +696,7 @@
       hpFloor = hpFloor * (1 - rate) + hpRms * rate;
     }
 
-    if (isSharpSnap && now - pinchTime < 1200 && now - lastSnapTime > 1800) {
+    if (isSharpSnap && now - pinchTime < 500 && now - lastSnapTime > 1800) {
       lastSnapTime = now;
       pinchTime = -Infinity;
       toggle();

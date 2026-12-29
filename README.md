@@ -24,24 +24,32 @@ Everything runs **100% locally** in your browser using MediaPipe WebAssembly mod
 
 ## Usage
 
-| Action | Shortcut / Gesture |
+You can control Snap & Gone from the **toolbar extension popup** or via keyboard shortcuts & gestures:
+
+| Action | Shortcut / Control |
 | --- | --- |
-| Save empty room background (3s countdown to step out of frame) | `Alt + Shift + B` (`Option + Shift + B` on macOS) |
-| Vanish to dust & mute mic / Return & unmute mic | Pinch thumb & middle finger, then snap |
-| Manual vanish / return toggle (for testing without snapping) | `Alt + Shift + S` (`Option + Shift + S` on macOS) |
+| Save empty room background (3s countdown to step out of frame) | `Alt + Shift + B` (`Option + Shift + B` on macOS) or **Save Empty Room (3s)** in popup |
+| Vanish to dust & mute mic / Return & unmute mic | Pinch thumb & middle finger, then snap (or silent pinch hold when enabled) |
+| Manual vanish / return toggle | `Alt + Shift + S` (`Option + Shift + S` on macOS) or **Vanish Now / Come Back** in popup |
 
-### Tips
+### Toolbar Popup Features
 
-- Click once on the call page so browser audio capture can resume if `AudioContext` starts suspended.
-- Look for the status badge in the top-left corner (`Snap: ...`) for feedback (`leave the frame...`, `room saved. Pinch and snap!`, `pinch detected — snap!`, `GONE, mic muted`, `you are back`).
-- To re-capture your empty room at any time, press `Alt + Shift + B` (`Option + Shift + B` on macOS) again.
+Click the **Snap & Gone** icon in your browser toolbar to adjust settings live during an active call (no reload required):
+
+- **Live Call Controls** — See connection/camera/GONE status, trigger **Save Empty Room (3s)**, or toggle **Vanish Now / Come Back** (plus a `GONE` badge on the toolbar icon while vanished).
+- **Trigger Mode** — Choose **Pinch + Snap sound**, **Silent Pinch Hold (0.8s)** (no sound needed), or **Keyboard / Popup only**.
+- **Snap Sensitivity** — Tune audio click + pinch tolerance (`0%–100%`).
+- **Dust Dissolve Speed** — Fast (`0.8s`), Normal (`1.6s`), or Dramatic (`2.6s`).
+- **Auto-mute Mic when GONE** — Toggle automatic microphone muting while vanished.
+- **Clean HUD / Show On-Page Badge** — Switch between clean status messages and live pinch debug ratios, or hide the floating badge completely.
 
 ## Architecture
 
-- **`manifest.json`** — MV3 extension manifest configuring content scripts, web-accessible resources, and offscreen permissions.
-- **`inject.js`** — Runs in `MAIN` world; wraps `navigator.mediaDevices.getUserMedia`, preserves state (`plate`, `gone`, animation progress, muted mic tracks) across repeated `getUserMedia` calls and camera toggles, renders the dust dissolve canvas stream, and runs audio click + pinch correlation.
-- **`bridge.js`** — Runs in `ISOLATED` world; reads bundled `.wasm` / model files for `MAIN` world and relays inference to the offscreen runner when host page CSP blocks WebAssembly in `MAIN` world (e.g., Microsoft Teams).
-- **`background.js`** — MV3 service worker that manages the offscreen document lifecycle and fallback asset reads.
+- **`manifest.json`** — MV3 extension manifest configuring popup UI, storage/tabs/offscreen permissions, content scripts, and web-accessible resources.
+- **`popup.html` / `popup.css` / `popup.js`** — Toolbar popup control panel synced live with active Meet/Teams tabs via `chrome.storage.local` and `chrome.tabs`.
+- **`inject.js`** — Runs in `MAIN` world; wraps `navigator.mediaDevices.getUserMedia`, preserves state (`plate`, `gone`, animation progress, muted mic tracks) across repeated `getUserMedia` calls and camera toggles, renders the dust dissolve canvas stream, and runs audio click + pinch detection.
+- **`bridge.js`** — Runs in `ISOLATED` world; syncs settings and commands, reads bundled `.wasm` / model files for `MAIN` world, and relays inference to the offscreen runner when host page CSP blocks WebAssembly in `MAIN` world (e.g., Microsoft Teams).
+- **`background.js`** — MV3 service worker that initializes default settings, updates tab toolbar badges, manages the offscreen document lifecycle, and provides fallback asset reads.
 - **`offscreen.html` / `offscreen.js`** — Isolated extension context (`'wasm-unsafe-eval'`) used to run MediaPipe WebAssembly when host page security rules restrict Wasm in the page context.
 - **`vendor/`** — Bundled MediaPipe Vision JS & Wasm runtime (`vision.js`, `loader.js`, `vision.wasm`).
 - **`models/`** — Bundled MediaPipe models (`hand_landmarker.task`, `selfie_segmenter.tflite`).

@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="color-scheme" content="light dark">
+  <title>Snap &amp; Gone</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main class="panel">
+    <header class="header">
+      <div class="brand">
+        <img class="brand-icon" src="icons/icon-48.png" width="28" height="28" alt="">
+        <div>
+          <h1>Snap &amp; Gone</h1>
+          <p id="targetLabel" class="subtitle">Checking call tab…</p>
+        </div>
+      </div>
+      <span id="statusPill" class="status-pill" data-state="idle">
+        <span id="statusGlyph" aria-hidden="true">●</span>
+        <span id="statusText">Idle</span>
+      </span>
+    </header>
+
+    <section class="actions" aria-label="Call controls">
+      <button id="captureBtn" type="button" class="btn btn-secondary">
+        Save Empty Room (3s)
+      </button>
+      <button id="toggleBtn" type="button" class="btn btn-primary">
+        Vanish Now
+      </button>
+    </section>
+
+    <p id="callHint" class="hint" hidden></p>
+
+    <form id="settingsForm" class="settings" aria-label="Settings">
+      <div class="field">
+        <label for="triggerMode">Trigger mode</label>
+        <select id="triggerMode" name="triggerMode">
+          <option value="pinch-snap">Pinch + Snap sound</option>
+          <option value="pinch-hold">Silent Pinch Hold (0.8s)</option>
+          <option value="keyboard-only">Keyboard / Popup only</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <div class="field-row">
+          <label for="sensitivity">Snap sensitivity</label>
+          <output id="sensitivityOut" for="sensitivity">60%</output>
+        </div>
+        <input id="sensitivity" name="sensitivity" type="range" min="0" max="100" step="5" value="60">
+      </div>
+
+      <div class="field">
+        <label for="effectDurationMs">Dust dissolve speed</label>
+        <select id="effectDurationMs" name="effectDurationMs">
+          <option value="800">Fast (0.8s)</option>
+          <option value="1600">Normal (1.6s)</option>
+          <option value="2600">Dramatic (2.6s)</option>
+        </select>
+      </div>
+
+      <label class="toggle-row" for="autoMute">
+        <span>
+          <strong>Auto-mute mic when GONE</strong>
+          <small>Silence outgoing mic tracks while vanished</small>
+        </span>
+        <input id="autoMute" name="autoMute" type="checkbox" role="switch" checked>
+      </label>
+
+      <label class="toggle-row" for="cleanHud">
+        <span>
+          <strong>Clean HUD</strong>
+          <small>Hide pinch ratio numbers during calls</small>
+        </span>
+        <input id="cleanHud" name="cleanHud" type="checkbox" role="switch" checked>
+      </label>
+
+      <label class="toggle-row" for="hudVisible">
+        <span>
+          <strong>Show on-page badge</strong>
+          <small>Display top-left status overlay on video</small>
+        </span>
+        <input id="hudVisible" name="hudVisible" type="checkbox" role="switch" checked>
+      </label>
+    </form>
+
+    <footer class="footer">
+      <span id="shortcutHint">Shortcuts: Alt+Shift+B (save) · Alt+Shift+S (toggle)</span>
+    </footer>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>

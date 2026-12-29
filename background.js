@@ -5,6 +5,15 @@ const ASSET_PATHS = [
   'models/selfie_segmenter.tflite'
 ];
 
+const DEFAULT_SETTINGS = {
+  autoMute: true,
+  cleanHud: true,
+  hudVisible: true,
+  sensitivity: 60,
+  triggerMode: 'pinch-snap',
+  effectDurationMs: 1600
+};
+
 let creatingOffscreen = null;
 
 function bytesToBase64(bytes) {
@@ -40,8 +49,33 @@ async function ensureOffscreenDocument() {
   await creatingOffscreen;
 }
 
+chrome.runtime.onInstalled.addListener(async () => {
+  const { snapSettings } = await chrome.storage.local.get('snapSettings');
+  await chrome.storage.local.set({
+    snapSettings: { ...DEFAULT_SETTINGS, ...(snapSettings || {}) }
+  });
+});
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message) return;
+
+  if (message.type === 'snap-badge-state' && sender.tab?.id != null) {
+    (async () => {
+      try {
+        const text = message.gone ? 'GONE' : '';
+        await chrome.action.setBadgeText({ tabId: sender.tab.id, text });
+        if (message.gone) {
+          await chrome.action.setBadgeBackgroundColor({
+            tabId: sender.tab.id,
+            color: '#d93025'
+          });
+        }
+      } catch {
+        // Tab may have closed
+      }
+    })();
+    return;
+  }
 
   if (message.type === 'snap-fetch-assets') {
     (async () => {

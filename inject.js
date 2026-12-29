@@ -58,16 +58,16 @@
       return { hands, cut };
     }
 
-    function detectPinch(worldLandmarksList) {
+    function detectPinch(worldLandmarksList, pinchRatioMax = 0.42) {
       let best = null;
       for (const l of worldLandmarksList) {
         const dist = (a, b) =>
           Math.hypot(l[a].x - l[b].x, l[a].y - l[b].y, l[a].z - l[b].z);
         const palm = dist(0, 9);
         if (!palm) continue;
-        const pinchRatio = dist(4, 12) / palm;
+        const pinchRatio = Math.min(dist(4, 12), dist(4, 11)) / palm;
         const extRatio = dist(0, 12) / palm;
-        const pinched = pinchRatio < 0.25 && extRatio > 1.0;
+        const pinched = pinchRatio < pinchRatioMax && extRatio > 0.75;
         if (
           !best ||
           (pinched && !best.pinched) ||
@@ -98,6 +98,16 @@
   const realGUM = md.getUserMedia.bind(md);
   const targetOrigin = location.origin === 'null' ? '*' : location.origin;
 
+  const DEFAULT_SETTINGS = {
+    autoMute: true,
+    cleanHud: true,
+    hudVisible: true,
+    sensitivity: 60,
+    triggerMode: 'pinch-snap',
+    effectDurationMs: 1600
+  };
+  let settings = { ...DEFAULT_SETTINGS };
+
   // Persistent state across multiple getUserMedia calls and camera toggles
   const mics = new Set();
   const mutedByUs = new Set();
@@ -125,7 +135,10 @@
   let lastSegTs = 0;
   let pinchTime = -Infinity;
   let pinchStreak = 0;
+  let pinchHoldStart = -Infinity;
+  let pinchHoldFired = false;
   let lastSnapTime = -Infinity;
+  let lastClickNoteTime = -Infinity;
   let pinchHintTimer = 0;
 
   // Shared audio snap detector state
@@ -162,6 +175,36 @@
     });
   }
 
+  function getSensitivityParams() {
+    const t = Math.max(0, Math.min(1, Number(settings.sensitivity ?? 60) / 100));
+    const inv = 1 - t;
+    return {
+      pinchRatioMax: 0.32 + t * 0.18,
+      hpPeakMin: 0.005 + inv * inv * 0.04,
+      peakMin: 0.008 + inv * inv * 0.05,
+      floorMult: 6.0 - t * 2.8,
+      crestMin: 2.6 - t * 0.9,
+      hpCrestMin: 2.8 - t * 0.9,
+      hfRatioMin: 0.18 - t * 0.11
+    };
+  }
+
+  function getStateSnapshot() {
+    return {
+      hasPipeline: activePipelines.size > 0,
+      hasPlate: Boolean(plate),
+      gone,
+      isCapturing,
+      p,
+      audioState: !audioMic ? 'no-mic' : audioAc?.state || 'pending',
+      pinchArmed: performance.now() - pinchTime < 1000
+    };
+  }
+
+  function notifyTabBadge() {
+    window.postMessage({ snapStateChanged: { gone } }, targetOrigin);
+  }
+
   function badge(text) {
     lastBadgeText = text;
     if (!document.body) {
@@ -178,6 +221,10 @@
       return;
     }
     let b = document.getElementById('snap-badge');
+    if (!settings.hudVisible) {
+      if (b) b.style.display = 'none';
+      return;
+    }
     if (!b) {
       b = document.createElement('div');
       b.id = 'snap-badge';
@@ -186,12 +233,17 @@
         'border-radius:8px;background:#000c;color:#fff;font:13px sans-serif;pointer-events:none';
       document.body.appendChild(b);
     }
+    b.style.display = '';
     b.textContent = 'Snap: ' + text;
   }
 
   function refreshIdleBadge() {
-    if (gone) return badge('GONE, mic muted');
-    if (plate) return badge('room saved. Pinch and snap!');
+    if (gone) return badge(settings.autoMute ? 'GONE, mic muted' : 'GONE');
+    if (plate) {
+      if (settings.triggerMode === 'pinch-hold') return badge('room saved — hold pinch to vanish');
+      if (settings.triggerMode === 'keyboard-only') return badge('room saved — Alt+Shift+S to vanish');
+      return badge('room saved. Pinch and snap!');
+    }
     return badge('press Alt+Shift+B, then leave the frame');
   }
 
@@ -224,7 +276,7 @@
 
   function applyMicMuteState() {
     pruneMics();
-    if (gone) {
+    if (gone && settings.autoMute) {
       for (const t of mics) {
         if (t.readyState === 'live' && t.enabled) {
           t.enabled = false;
@@ -248,7 +300,8 @@
     gone = !gone;
     if (gone && p === 0) p = 0.001;
     applyMicMuteState();
-    badge(gone ? 'GONE, mic muted' : 'you are back');
+    notifyTabBadge();
+    badge(gone ? (settings.autoMute ? 'GONE, mic muted' : 'GONE') : 'you are back');
   }
 
   const makeCanvas = (w, h) => Object.assign(document.createElement('canvas'), { width: w, height: h });
@@ -303,6 +356,36 @@
       if (myGen === captureGen) isCapturing = false;
     }
   }
+
+  window.addEventListener('message', e => {
+    if (!isTrustedWindowEvent(e)) return;
+
+    if (e.data?.snapSettings) {
+      const prevAutoMute = settings.autoMute;
+      settings = { ...DEFAULT_SETTINGS, ...e.data.snapSettings };
+      if (prevAutoMute !== settings.autoMute && gone) {
+        applyMicMuteState();
+      }
+      if (!isCapturing) {
+        if (!settings.hudVisible) badge(lastBadgeText);
+        else if (lastBadgeText) refreshIdleBadge();
+      }
+      return;
+    }
+
+    if (e.data?.snapCommand) {
+      const { id, command } = e.data.snapCommand;
+      if (command === 'toggle') toggle();
+      else if (command === 'capture') captureRoomPlate();
+      window.postMessage(
+        { snapCommandResult: { id, state: getStateSnapshot() } },
+        targetOrigin
+      );
+    }
+  });
+
+  window.postMessage('snap-need-settings', targetOrigin);
+  notifyTabBadge();
 
   window.addEventListener(
     'keydown',
@@ -427,19 +510,30 @@
           }
         });
         window.postMessage(
-          { snapInfer: { id, ts, wantHands, wantSeg }, bitmap },
+          {
+            snapInfer: {
+              id,
+              ts,
+              wantHands,
+              wantSeg,
+              pinchRatioMax: getSensitivityParams().pinchRatioMax
+            },
+            bitmap
+          },
           targetOrigin,
           [bitmap]
         );
       });
       if (res.error) return;
       if (wantHands) {
-        if (res.pinched) {
-          pinchStreak++;
-          if (pinchStreak >= 3) onPinchDetected(performance.now());
-        } else {
-          pinchStreak = 0;
-        }
+        handlePinchCheck(
+          {
+            pinched: !!res.pinched,
+            pinchRatio: res.pinchRatio ?? null,
+            extRatio: res.extRatio ?? null
+          },
+          performance.now()
+        );
       }
       if (wantSeg && res.alpha && res.mw && res.mh) {
         applyMaskAlpha(pl, res.alpha, res.mw, res.mh);
@@ -451,28 +545,76 @@
     }
   }
 
+  function handlePinchCheck(check, now) {
+    if (check.pinched) {
+      pinchStreak++;
+      if (settings.triggerMode === 'pinch-hold') {
+        if (pinchHoldStart === -Infinity) pinchHoldStart = now;
+        if (!pinchHoldFired && now - pinchHoldStart >= 800 && now - lastSnapTime > 1800) {
+          pinchHoldFired = true;
+          lastSnapTime = now;
+          toggle();
+        }
+      } else if (pinchStreak >= 2) {
+        onPinchDetected(now);
+      }
+    } else {
+      pinchStreak = 0;
+      pinchHoldStart = -Infinity;
+      pinchHoldFired = false;
+    }
+    updatePinchDebugBadge(check);
+  }
+
   function updatePinchDebugBadge(check) {
     if (isCapturing) return;
-    const prefix = gone ? 'GONE, mic muted | ' : '';
-    const isPinch = pinchStreak >= 3;
+    if (!settings.hudVisible) {
+      const b = document.getElementById('snap-badge');
+      if (b) b.style.display = 'none';
+      return;
+    }
+    const goneLabel = settings.autoMute ? 'GONE, mic muted' : 'GONE';
+    const now = performance.now();
+    const armed =
+      settings.triggerMode === 'pinch-hold'
+        ? pinchHoldStart !== -Infinity && !pinchHoldFired
+        : pinchStreak >= 2 || now - pinchTime < 1000;
+
+    if (settings.cleanHud) {
+      if (gone) return badge(goneLabel);
+      if (settings.triggerMode === 'pinch-hold') {
+        return badge(armed ? 'hold pinch to vanish…' : 'room saved — hold pinch to vanish');
+      }
+      if (settings.triggerMode === 'keyboard-only') {
+        return badge('room saved — Alt+Shift+S to vanish');
+      }
+      if (!audioMic) return badge('mic blocked — use Alt+Shift+S');
+      if (audioAc?.state === 'suspended') return badge('click page once for snap audio');
+      return badge(armed ? 'pinch ready — snap!' : 'room saved — pinch & snap');
+    }
+
+    const prefix = gone ? `${goneLabel} | ` : '';
+    const audioSuffix =
+      settings.triggerMode !== 'pinch-snap'
+        ? ''
+        : !audioMic
+          ? ' | mic blocked'
+          : audioAc?.state === 'suspended'
+            ? ' | click page for audio'
+            : now - lastClickNoteTime < 900
+              ? ' | snap heard'
+              : '';
     if (check.pinchRatio === null) {
-      badge(`${prefix}no hand — no pinch`);
+      badge(`${prefix}${armed ? 'PINCH armed — snap!' : 'no hand — no pinch'}${audioSuffix}`);
       return;
     }
     badge(
-      `${prefix}4-12/0-9:${check.pinchRatio.toFixed(2)} 0-12/0-9:${check.extRatio.toFixed(2)} ${isPinch ? 'PINCH' : 'no pinch'}`
+      `${prefix}4-12/0-9:${check.pinchRatio.toFixed(2)} 0-12/0-9:${check.extRatio.toFixed(2)} ${armed ? 'PINCH — snap!' : 'no pinch'}${audioSuffix}`
     );
   }
 
   function onPinchDetected(now) {
     pinchTime = now;
-    if (!gone && plate && !isCapturing && loadedEngine?.mode !== 'main') {
-      clearTimeout(pinchHintTimer);
-      badge('pinch detected — snap!');
-      pinchHintTimer = setTimeout(() => {
-        if (!gone && plate && !isCapturing) badge('room saved. Pinch and snap!');
-      }, 1200);
-    }
   }
 
   function segmentLocal(pl, cut, now) {
@@ -583,9 +725,13 @@
     const dt = lastAnimTime ? Math.min(now - lastAnimTime, 100) : 0;
     lastAnimTime = now;
     if (gone && p === 0) p = 0.001;
-    p = Math.max(0, Math.min(1, p + ((gone ? dt : -dt) / 1600)));
+    const duration = Math.max(200, Number(settings.effectDurationMs || 1600));
+    p = Math.max(0, Math.min(1, p + ((gone ? dt : -dt) / duration)));
 
-    const wantHands = Boolean(plate) && now - lastHandAttempt >= 70;
+    const wantHands =
+      Boolean(plate) &&
+      settings.triggerMode !== 'keyboard-only' &&
+      now - lastHandAttempt >= 70;
     if (wantHands) {
       lastHandAttempt = now;
       const primary = getPrimaryPipeline();
@@ -594,15 +740,9 @@
           lastHandTs = Math.max(lastHandTs + 1, Math.floor(now));
           const res = engine.hands.detectForVideo(primary.video, lastHandTs);
           const check = res?.worldLandmarks?.length
-            ? detectPinchFromLandmarks(res.worldLandmarks)
+            ? detectPinchFromLandmarks(res.worldLandmarks, getSensitivityParams().pinchRatioMax)
             : { pinched: false, pinchRatio: null, extRatio: null };
-          if (check.pinched) {
-            pinchStreak++;
-            if (pinchStreak >= 3) onPinchDetected(now);
-          } else {
-            pinchStreak = 0;
-          }
-          updatePinchDebugBadge(check);
+          handlePinchCheck(check, now);
         } else {
           requestRemoteInfer(primary, {
             wantHands: true,
@@ -612,7 +752,12 @@
         }
       } else {
         pinchStreak = 0;
+        pinchHoldStart = -Infinity;
+        pinchHoldFired = false;
       }
+    } else if (Boolean(plate) && settings.triggerMode === 'keyboard-only' && now - lastHandAttempt >= 250) {
+      lastHandAttempt = now;
+      updatePinchDebugBadge({ pinched: false, pinchRatio: null, extRatio: null });
     }
 
     if (now - lastRenderTime >= 32) {
@@ -687,19 +832,25 @@
     const crest = peak / (rms + 1e-6);
     const hpCrest = hpPeak / (hpRms + 1e-6);
     const hfRatio = hpSq / (sumSq + 1e-9);
+    const sp = getSensitivityParams();
 
-    const isSpike = hpPeak > 0.022 && hpPeak > hpFloor * 4.5 && peak > 0.03;
-    const isSharpSnap = isSpike && crest > 2.6 && hpCrest > 3.0 && hfRatio > 0.2;
+    const isSpike = hpPeak > sp.hpPeakMin && hpPeak > hpFloor * sp.floorMult && peak > sp.peakMin;
+    const isSharpSnap = isSpike && crest > sp.crestMin && hpCrest > sp.hpCrestMin && hfRatio > sp.hfRatioMin;
 
     if (!isSpike) {
       const rate = hpRms < hpFloor ? 0.12 : 0.02;
       hpFloor = hpFloor * (1 - rate) + hpRms * rate;
     }
 
-    if (isSharpSnap && now - pinchTime < 500 && now - lastSnapTime > 1800) {
-      lastSnapTime = now;
-      pinchTime = -Infinity;
-      toggle();
+    if (settings.triggerMode === 'pinch-snap' && isSharpSnap) {
+      if (now - pinchTime < 1000 && now - lastSnapTime > 1800) {
+        lastSnapTime = now;
+        pinchTime = -Infinity;
+        pinchStreak = 0;
+        toggle();
+      } else {
+        lastClickNoteTime = now;
+      }
     }
   }
 
@@ -772,6 +923,7 @@
     };
     wake();
     window.addEventListener('pointerdown', wake, { capture: true, signal: audioAbort.signal });
+    window.addEventListener('click', wake, { capture: true, signal: audioAbort.signal });
     window.addEventListener('keydown', wake, { capture: true, signal: audioAbort.signal });
   }
 

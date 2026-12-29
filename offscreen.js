@@ -67,16 +67,25 @@
     return enginePromise;
   }
 
-  function detectPinchFromLandmarks(landmarksList, w, h) {
-    const minScale = Math.max(12, w * 0.03);
-    for (const l of landmarksList) {
-      const dist = (a, b) => Math.hypot((l[a].x - l[b].x) * w, (l[a].y - l[b].y) * h);
-      const palmScale = Math.max(dist(0, 9), dist(5, 17), dist(0, 5));
-      if (palmScale < minScale) continue;
-      const pinchDist = Math.min(dist(4, 12), dist(4, 11));
-      if (pinchDist < 0.48 * palmScale) return true;
+  function detectPinchFromLandmarks(worldLandmarksList, pinchRatioMax = 0.42) {
+    let best = null;
+    for (const l of worldLandmarksList) {
+      const dist = (a, b) =>
+        Math.hypot(l[a].x - l[b].x, l[a].y - l[b].y, l[a].z - l[b].z);
+      const palm = dist(0, 9);
+      if (!palm) continue;
+      const pinchRatio = Math.min(dist(4, 12), dist(4, 11)) / palm;
+      const extRatio = dist(0, 12) / palm;
+      const pinched = pinchRatio < pinchRatioMax && extRatio > 0.75;
+      if (
+        !best ||
+        (pinched && !best.pinched) ||
+        (pinched === best.pinched && pinchRatio < best.pinchRatio)
+      ) {
+        best = { pinched, pinchRatio, extRatio };
+      }
     }
-    return false;
+    return best || { pinched: false, pinchRatio: null, extRatio: null };
   }
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -102,9 +111,9 @@
           const jpegBytes = base64ToBytes(message.jpegB64);
           bitmap = await createImageBitmap(new Blob([jpegBytes], { type: 'image/jpeg' }));
 
-          const w = bitmap.width;
-          const h = bitmap.height;
           let pinched = false;
+          let pinchRatio = null;
+          let extRatio = null;
           let mw = 0;
           let mh = 0;
           let alphaB64 = null;
@@ -112,8 +121,14 @@
           if (message.wantHands) {
             lastHandTs = Math.max(lastHandTs + 1, Math.floor(message.ts || performance.now()));
             const res = hands.detectForVideo(bitmap, lastHandTs);
-            if (res?.landmarks?.length) {
-              pinched = detectPinchFromLandmarks(res.landmarks, w, h);
+            if (res?.worldLandmarks?.length) {
+              const check = detectPinchFromLandmarks(
+                res.worldLandmarks,
+                typeof message.pinchRatioMax === 'number' ? message.pinchRatioMax : 0.42
+              );
+              pinched = check.pinched;
+              pinchRatio = check.pinchRatio;
+              extRatio = check.extRatio;
             }
           }
 
@@ -134,7 +149,7 @@
             });
           }
 
-          sendResponse({ ok: true, pinched, mw, mh, alphaB64 });
+          sendResponse({ ok: true, pinched, pinchRatio, extRatio, mw, mh, alphaB64 });
         } catch (err) {
           sendResponse({ ok: false, error: String(err) });
         } finally {

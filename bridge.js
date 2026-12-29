@@ -1,4 +1,4 @@
-// Reads bundled extension files and bridges offscreen inference when host CSP blocks Wasm
+// Reads bundled extension files, syncs settings/commands, and bridges offscreen inference
 (() => {
   if (self.__snapBridgeInstalled) return;
   self.__snapBridgeInstalled = true;
@@ -9,10 +9,21 @@
     'models/selfie_segmenter.tflite'
   ];
 
+  const DEFAULT_SETTINGS = {
+    autoMute: true,
+    cleanHud: true,
+    hudVisible: true,
+    sensitivity: 60,
+    triggerMode: 'pinch-snap',
+    effectDurationMs: 1600
+  };
+
   let cachedAssets = null;
   let offscreenInitPromise = null;
   let sendCanvas = null;
   let sendCtx = null;
+  let cmdSeq = 0;
+  const pendingCmds = new Map();
 
   function isTrustedWindowEvent(e) {
     return e.source === window && (e.origin === location.origin || location.origin === 'null');
@@ -38,6 +49,56 @@
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     return bytes;
   }
+
+  async function pushStoredSettings() {
+    try {
+      const { snapSettings } = await chrome.storage.local.get('snapSettings');
+      postBack({ snapSettings: { ...DEFAULT_SETTINGS, ...(snapSettings || {}) } });
+    } catch {
+      postBack({ snapSettings: { ...DEFAULT_SETTINGS } });
+    }
+  }
+
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== 'local' || !changes.snapSettings) return;
+    postBack({
+      snapSettings: { ...DEFAULT_SETTINGS, ...(changes.snapSettings.newValue || {}) }
+    });
+  });
+
+  function sendCommandToMain(command) {
+    return new Promise((resolve, reject) => {
+      const id = ++cmdSeq;
+      const timer = setTimeout(() => {
+        pendingCmds.delete(id);
+        reject(new Error('Timed out waiting for page script response'));
+      }, 2000);
+      pendingCmds.set(id, {
+        resolve: val => {
+          clearTimeout(timer);
+          resolve(val);
+        }
+      });
+      postBack({ snapCommand: { id, command } });
+    });
+  }
+
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (!message) return;
+
+    if (message.type === 'snap-get-state' || message.type === 'snap-action') {
+      (async () => {
+        try {
+          const command = message.type === 'snap-get-state' ? 'get-state' : message.action;
+          const state = await sendCommandToMain(command);
+          sendResponse({ ok: true, state });
+        } catch (err) {
+          sendResponse({ ok: false, error: String(err) });
+        }
+      })();
+      return true;
+    }
+  });
 
   async function readAssets() {
     if (!cachedAssets) {
@@ -102,16 +163,47 @@
       type: 'infer',
       wantHands: req.wantHands,
       wantSeg: req.wantSeg,
+      pinchRatioMax: req.pinchRatioMax,
       jpegB64,
       ts: req.ts
     });
     if (!res?.ok) throw new Error(res?.error || 'Offscreen inference failed');
     const alpha = res.alphaB64 ? base64ToBytes(res.alphaB64) : null;
-    return { pinched: !!res.pinched, alpha, mw: res.mw || 0, mh: res.mh || 0 };
+    return {
+      pinched: !!res.pinched,
+      pinchRatio: res.pinchRatio ?? null,
+      extRatio: res.extRatio ?? null,
+      alpha,
+      mw: res.mw || 0,
+      mh: res.mh || 0
+    };
   }
 
   window.addEventListener('message', async e => {
     if (!isTrustedWindowEvent(e)) return;
+
+    if (e.data === 'snap-need-settings') {
+      await pushStoredSettings();
+      return;
+    }
+
+    if (e.data?.snapStateChanged) {
+      chrome.runtime.sendMessage({
+        type: 'snap-badge-state',
+        gone: !!e.data.snapStateChanged.gone
+      }).catch(() => {});
+      return;
+    }
+
+    if (e.data?.snapCommandResult) {
+      const res = e.data.snapCommandResult;
+      if (pendingCmds.has(res.id)) {
+        const { resolve } = pendingCmds.get(res.id);
+        pendingCmds.delete(res.id);
+        resolve(res.state);
+      }
+      return;
+    }
 
     if (e.data === 'snap-need') {
       try {
@@ -151,4 +243,6 @@
       }
     }
   });
+
+  pushStoredSettings();
 })();
